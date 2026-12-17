@@ -1,43 +1,46 @@
 // ==UserScript==
 // @name         Teaser Captcha Auto Solver
 // @namespace    http://tampermonkey.net/
-// @version      1.1
-// @description  Auto solve teaser captcha on teaserfast.ru
+// @version      2.0
+// @description  Auto‑solve teaser captcha on teaserfast.ru
 // @author       you
 // @match        https://teaserfast.ru/check-captcha/*
 // @grant        GM_xmlhttpRequest
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=teaserfast.ru
 // ==/UserScript==
 
-(function() {
+(function () {
     'use strict';
 
+    /* ---------- Configuration ---------- */
     const API_KEY = '2bdd0d0a32c38c2b68ae36e7d08ceb12';
-    const API_IN = 'http://api.tertuyul.my.id/in.php';
+    const API_IN  = 'http://api.tertuyul.my.id/in.php';
     const API_RES = 'http://api.tertuyul.my.id/res.php';
 
-    function sleep(ms) {
-        return new Promise(r => setTimeout(r, ms));
-    }
+    /* ---------- Utilities ---------- */
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const randSleep = (min, max) => sleep(Math.floor(Math.random() * (max - min + 1) + min) * 1000);
 
-    function randSleep(min, max) {
-        return sleep(Math.floor(Math.random() * (max - min + 1) + min) * 1000);
-    }
-
-    function gmFetch(url, opts) {
+    const gmFetch = (url, opts) => {
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
                 method: (opts && opts.method) || 'GET',
-                url: url,
+                url,
                 data: opts ? opts.body : undefined,
                 headers: (opts && opts.headers) || {},
-                onload: res => resolve({ ok: res.status >= 200 && res.status < 300, status: res.status, json: () => JSON.parse(res.responseText), text: () => res.responseText }),
+                onload: (res) => resolve({
+                    ok: res.status >= 200 && res.status < 300,
+                    status: res.status,
+                    json: () => JSON.parse(res.responseText),
+                    text: () => res.responseText
+                }),
                 onerror: reject,
                 ontimeout: reject
             });
         });
-    }
+    };
 
+    /* ---------- DOM helpers ---------- */
     async function waitForImage() {
         return new Promise((resolve) => {
             const img = document.getElementById('captcha_img');
@@ -73,9 +76,13 @@
         const rect = img.getBoundingClientRect();
         const clientX = rect.left + x;
         const clientY = rect.top + y;
-        img.dispatchEvent(new MouseEvent('click', {
-            clientX, clientY, bubbles: true, cancelable: true
-        }));
+        const ev = new MouseEvent('click', {
+            clientX,
+            clientY,
+            bubbles: true,
+            cancelable: true
+        });
+        img.dispatchEvent(ev);
         console.log(`[Teaser] Clicked at (${clientX}, ${clientY})`);
     }
 
@@ -89,6 +96,7 @@
         console.log('[Teaser] Confirm button clicked');
     }
 
+    /* ---------- Captcha logic ---------- */
     async function solveCaptcha(base64) {
         const body = new URLSearchParams({
             key: API_KEY,
@@ -97,7 +105,11 @@
             json: '1'
         });
 
-        const inResp = await gmFetch(API_IN, { method: 'POST', body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+        const inResp = await gmFetch(API_IN, {
+            method: 'POST',
+            body,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+        });
         const inData = await inResp.json();
         const taskId = inData.request;
         if (!taskId) throw new Error(inData.error || 'No task ID');
@@ -110,7 +122,12 @@
             const resData = await resResp.json();
 
             if (resData.status === 1) {
-                return { taskId, coordinates: resData.request };
+                // Parse coordinates into an array of {x, y}
+                const coords = resData.request.split(';').map((chunk) => {
+                    const m = chunk.match(/x=(\d+),y=(\d+)/);
+                    return m ? { x: parseInt(m[1], 10), y: parseInt(m[2], 10) } : null;
+                }).filter(Boolean);
+                return { taskId, coordinates: coords };
             }
 
             console.log(`[Teaser] Waiting... (${i})`);
@@ -120,31 +137,37 @@
         throw new Error('Timeout');
     }
 
+    /* ---------- Main flow ---------- */
     (async () => {
-        if (window.location.href.startsWith('https://teaserfast.ru/check-captcha/')) {
-            console.log('[Teaser] Waiting for captcha image...');
-            const img = await waitForImage();
-            console.log('[Teaser] Image loaded, extracting...');
-            const base64 = await getBase64(img);
+        if (!window.location.href.startsWith('https://teaserfast.ru/check-captcha/')) {
+            return;
+        }
 
-            try {
-                const result = await solveCaptcha(base64);
-                console.log('[Teaser] Task ID:', result.taskId);
-                console.log('[Teaser] Coordinates:', result.coordinates);
+        console.log('[Teaser] Waiting for captcha image...');
+        const img = await waitForImage();
+        console.log('[Teaser] Image loaded, extracting...');
+        const base64 = await getBase64(img);
 
-                const [x, y] = result.coordinates.split(':').map(Number);
+        try {
+            const result = await solveCaptcha(base64);
+            console.log('[Teaser] Task ID:', result.taskId);
+            console.log('[Teaser] Coordinates:', result.coordinates);
+
+            // Click each coordinate sequentially
+            for (const { x, y } of result.coordinates) {
                 clickAt(img, x, y);
-
-                console.log('[Teaser] Waiting 2-5 seconds before confirm...');
-                await randSleep(2, 5);
-                clickConfirm();
-            } catch (e) {
-                console.error('[Teaser] Error:', e.message);
-                console.log('[Teaser] Refreshing in 2-3 seconds...');
-                await randSleep(2, 3);
-                location.reload();
+                // Small random pause between clicks
+                await randSleep(1, 2);
             }
+
+            console.log('[Teaser] Waiting 2‑5 seconds before confirm...');
+            await randSleep(2, 5);
+            clickConfirm();
+        } catch (e) {
+            console.error('[Teaser] Error:', e.message);
+            console.log('[Teaser] Refreshing in 2‑3 seconds...');
+            await randSleep(2, 3);
+            location.reload();
         }
     })();
-
 })();
